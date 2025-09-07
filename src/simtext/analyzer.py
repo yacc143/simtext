@@ -2,9 +2,10 @@
 
 import semhash
 import re
-from dataclasses import dataclass
-from typing import List, Tuple
+from dataclasses import dataclass, field
+from typing import List, Tuple, Optional
 from types import SimpleNamespace
+from odfdo import Document
 
 
 @dataclass
@@ -12,8 +13,9 @@ class TextChunk:
     content: str
     source_file: str
     chunk_type: str  # 'paragraph' or 'sentence'
-    line_number: int  # actual line number in source file
-    start_char: int
+    line_number: Optional[int]  # actual line number in source file, or None for ODF
+    start_char: Optional[int] = None
+    odf_context: Optional[object] = None
 
 
 def split_into_paragraphs(text: str, file_path: str) -> List[TextChunk]:
@@ -109,26 +111,111 @@ def split_into_sentences(text: str, file_path: str) -> List[TextChunk]:
     return chunks
 
 
+def extract_odf_paragraphs(file_path: str) -> List[TextChunk]:
+    """Extract paragraphs from an ODF document."""
+    doc = Document(file_path)
+    paragraphs = doc.body.get_paragraphs()
+    chunks = []
+    for idx, para in enumerate(paragraphs):
+        # Use 'text' property instead of 'text_content'
+        text = getattr(para, 'text', '').strip()
+        if text:
+            chunks.append(TextChunk(
+                content=text,
+                source_file=file_path,
+                chunk_type="paragraph",
+                line_number=None,  # Use None instead of 0 for ODF
+                start_char=None,
+                odf_context=para
+            ))
+    return chunks
+
+def extract_odf_sentences(file_path: str) -> List[TextChunk]:
+    """Extract sentences from an ODF document."""
+    doc = Document(file_path)
+    paragraphs = doc.body.get_paragraphs()
+    chunks = []
+    for para in paragraphs:
+        # Use 'text' property instead of 'text_content'
+        text = getattr(para, 'text', '').strip()
+        if text:
+            # Use the same sentence splitting as for plain text
+            sentence_pattern = r'[.!?]+'
+            endings = []
+            for match in re.finditer(sentence_pattern, text):
+                endings.append(match.end())
+            start = 0
+            for end in endings:
+                sentence_end = end
+                while sentence_end < len(text) and text[sentence_end].isspace():
+                    sentence_end += 1
+                sentence_text = text[start:end].strip()
+                if sentence_text and len(sentence_text) > 10:
+                    chunks.append(TextChunk(
+                        content=sentence_text,
+                        source_file=file_path,
+                        chunk_type="sentence",
+                        line_number=None,  # Use None instead of 0 for ODF
+                        start_char=None,
+                        odf_context=para
+                    ))
+                start = sentence_end
+            if start < len(text):
+                remaining_text = text[start:].strip()
+                if remaining_text and len(remaining_text) > 10:
+                    chunks.append(TextChunk(
+                        content=remaining_text,
+                        source_file=file_path,
+                        chunk_type="sentence",
+                        line_number=None,  # Use None instead of 0 for ODF
+                        start_char=None,
+                        odf_context=para
+                    ))
+    return chunks
+
 def load_data(file_paths: List[str], chunk_level: str = 'paragraph') -> Tuple[List[str], List[TextChunk]]:
     """Load and chunk text data from given file paths."""
     all_chunks = []
     chunk_texts = []
-    
+
     for path in file_paths:
-        with open(path, 'r', encoding='utf-8') as file:
-            text = file.read()
-            
-        if chunk_level == 'paragraph':
-            chunks = split_into_paragraphs(text, path)
-        elif chunk_level == 'sentence':
-            chunks = split_into_sentences(text, path)
+        if path.lower().endswith(".odt") or path.lower().endswith(".ods") or path.lower().endswith(".odp"):
+            if chunk_level == "paragraph":
+                chunks = extract_odf_paragraphs(path)
+            elif chunk_level == "sentence":
+                chunks = extract_odf_sentences(path)
+            else:
+                # ODF file as a whole
+                doc = Document(path)
+                # Use body.text instead of body.text_content
+                text = getattr(doc.body, 'text', '')
+                chunks = [TextChunk(
+                    content=text,
+                    source_file=path,
+                    chunk_type="file",
+                    line_number=None,  # Use None instead of 0 for ODF
+                    start_char=None,
+                    odf_context=None
+                )]
         else:
-            # Default to file level
-            chunks = [TextChunk(text, path, 'file', 1, 0)]
-            
+            with open(path, 'r', encoding='utf-8') as file:
+                text = file.read()
+            if chunk_level == 'paragraph':
+                chunks = split_into_paragraphs(text, path)
+            elif chunk_level == 'sentence':
+                chunks = split_into_sentences(text, path)
+            else:
+                # Default to file level
+                chunks = [TextChunk(
+                    content=text,
+                    source_file=path,
+                    chunk_type='file',
+                    line_number=1,
+                    start_char=0
+                )]
         all_chunks.extend(chunks)
         chunk_texts.extend([chunk.content for chunk in chunks])
-    
+
     return chunk_texts, all_chunks
 
 

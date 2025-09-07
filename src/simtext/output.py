@@ -20,7 +20,10 @@ def print_text_report(similarity_groups: List[SimpleNamespace], level: str, thre
         # Show the original content
         click.echo(f"ORIGINAL ({group.original.occurrences} occurrences):")
         for location in group.original.locations:
-            click.echo(f"  File: {location.file}:{location.line}")
+            if getattr(location, "line", None) is not None and location.line != 0:
+                click.echo(f"  File: {location.file}:{location.line}")
+            else:
+                click.echo(f"  File: {location.file}")
         
         # Handle newlines in content with proper indentation
         formatted_content = group.original.content.replace('\n', '\n  ')
@@ -33,7 +36,10 @@ def print_text_report(similarity_groups: List[SimpleNamespace], level: str, thre
             for similar in group.similar_chunks:
                 click.echo(f"  Similarity: {similar.similarity_score:.3f} ({similar.occurrences} occurrences)")
                 for location in similar.locations:
-                    click.echo(f"    File: {location.file}:{location.line}")
+                    if getattr(location, "line", None) is not None and location.line != 0:
+                        click.echo(f"    File: {location.file}:{location.line}")
+                    else:
+                        click.echo(f"    File: {location.file}")
                 # Handle newlines in content with proper indentation
                 formatted_content = similar.content.replace('\n', '\n    ')
                 click.echo(f"    Content: {formatted_content}")

@@ -1,7 +1,7 @@
 """Unit tests for text chunking functionality."""
 
 import pytest
-from src.simtext.cli import split_into_paragraphs, split_into_sentences, TextChunk
+from src.simtext.analyzer import split_into_paragraphs, split_into_sentences, TextChunk
 
 
 def test_split_into_paragraphs_single_paragraph():

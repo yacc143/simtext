@@ -23,6 +23,7 @@ classifiers = [
 dependencies = [
     "semhash>=0.3.1",
     "click>=8.0",
+    "odfdo>=3.4.0",
 ]
 
 [project.optional-dependencies]
