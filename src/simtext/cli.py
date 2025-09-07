@@ -171,23 +171,31 @@ def main(input, level, threshold):
             click.echo(f"ORIGINAL ({len(original_chunks)} occurrences):")
             for chunk in original_chunks:
                 click.echo(f"  File: {chunk.source_file}:{chunk.line_number}")
-                click.echo(f"  Type: {chunk.chunk_type}")
             # Handle newlines in content with proper indentation
             formatted_content = original_content.replace('\n', '\n  ')
             click.echo(f"  Content: {formatted_content}")
             click.echo()
             
+            # Filter out duplicates that match the original content exactly
+            filtered_duplicates = [
+                (content, score) for content, score in duplicate_record.duplicates 
+                if content != original_content
+            ]
+            
             # Show the duplicates with their similarity scores
-            click.echo(f"  SIMILAR CHUNKS ({len(duplicate_record.duplicates)} found):")
-            for content, score in duplicate_record.duplicates:
-                chunks = content_to_chunks.get(content, [])
-                click.echo(f"  Similarity: {score:.3f} ({len(chunks)} occurrences)")
-                for chunk in chunks:
-                    click.echo(f"    File: {chunk.source_file}:{chunk.line_number}")
-                    click.echo(f"    Type: {chunk.chunk_type}")
-                # Handle newlines in content with proper indentation
-                formatted_content = content.replace('\n', '\n    ')
-                click.echo(f"    Content: {formatted_content}")
+            if filtered_duplicates:
+                click.echo(f"  SIMILAR CHUNKS ({len(filtered_duplicates)} found):")
+                for content, score in filtered_duplicates:
+                    chunks = content_to_chunks.get(content, [])
+                    click.echo(f"  Similarity: {score:.3f} ({len(chunks)} occurrences)")
+                    for chunk in chunks:
+                        click.echo(f"    File: {chunk.source_file}:{chunk.line_number}")
+                    # Handle newlines in content with proper indentation
+                    formatted_content = content.replace('\n', '\n    ')
+                    click.echo(f"    Content: {formatted_content}")
+                    click.echo()
+            else:
+                click.echo(f"  SIMILAR CHUNKS: None (exact duplicates only)")
                 click.echo()
     else:
         click.echo(f"No similar {level}s found with threshold {threshold}")
