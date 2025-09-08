@@ -151,48 +151,11 @@ def add_anchor_to_text(anchor_id: str, text_content: str, odf_context) -> str:
         The anchor ID that was created
     """
     if odf_context is None:
-        print(f"DEBUG: add_anchor_to_text called with None odf_context for anchor {anchor_id}")
         return anchor_id
         
-    try:
-        # Store the original text
-        original_text = odf_context.text or ""
-        print(f"DEBUG: Adding anchor {anchor_id} to paragraph with text: '{original_text}'")
-        
-        # Create bookmark start and end elements
-        bookmark_start = BookmarkStart(name=anchor_id)
-        bookmark_end = BookmarkEnd(name=anchor_id)
-        
-        # Clear the paragraph and rebuild it with bookmarks
-        odf_context.clear()
-        
-        # Set the text first
-        odf_context.text = original_text
-        
-        # Add bookmark start at beginning
-        odf_context.insert(bookmark_start, position=0)
-        
-        # Add bookmark end at the end
-        odf_context.append(bookmark_end)
-        
-        print(f"DEBUG: Successfully added bookmark {anchor_id}, paragraph text is now: '{odf_context.text}'")
-        
-    except Exception as e:
-        print(f"DEBUG ERROR: Could not add bookmark using odfdo API: {e}")
-        import traceback
-        traceback.print_exc()
-        # Fallback to text marker
-        current_text = odf_context.text or ""
-        odf_context.text = f"[ANCHOR:{anchor_id}]{current_text}"
-        print(f"DEBUG: Used fallback text marker, text is now: '{odf_context.text}'")
-    
-    return anchor_id
-        
-    # Use text marker approach since bookmark insertion creates empty paragraphs
+    # Use text marker approach for reliable anchor insertion
     current_text = odf_context.text or ""
-    # Prepend the anchor marker to the text
     odf_context.text = f"[ANCHOR:{anchor_id}]{current_text}"
-    print(f"Added text anchor {anchor_id} to paragraph: '{current_text[:30]}...'")
     
     return anchor_id
 
@@ -235,54 +198,35 @@ def highlight_and_link_text(
         # Get current paragraph text
         current_text = odf_context.text or ""
         
-        # Try exact substring matching only
-        if text_content not in current_text:
-            print(f"Warning: Text '{text_content}' not found in paragraph '{current_text}'")
-            return
-            
-        # Find the position of the text to highlight
-        start_pos = current_text.find(text_content)
-        if start_pos == -1:
-            return
-            
-        # Split the text around our target content
-        before_text = current_text[:start_pos]
-        after_text = current_text[start_pos + len(text_content):]
+        # Since we already have the correct paragraph through ODF context mapping,
+        # we don't need to search for text. Just apply highlighting to the entire paragraph.
         
         # Clear the paragraph content
         odf_context.clear()
-        odf_context.text = before_text
         
         # Create hyperlink with highlighted span using odfdo API
         hyperlink = Link(url=link_target)
         
-        # Create span with highlighting style
-        highlighted_span = Span(text_content, style=style_name)
+        # Create span with highlighting style for the entire paragraph content
+        highlighted_span = Span(current_text, style=style_name)
         
         # Add the span to the hyperlink
         hyperlink.append(highlighted_span)
         
         # Add the hyperlink to the paragraph
         odf_context.append(hyperlink)
-        
-        # Add any remaining text after the hyperlink
-        if after_text:
-            # Use append_plain_text to add the remaining text
-            odf_context.append_plain_text(after_text)
             
     except Exception as e:
         print(f"Warning: Could not create hyperlink using odfdo API: {e}")
         # Fallback to text marker
         current_text = odf_context.text or ""
-        if text_content in current_text:
-            odf_context.text = current_text.replace(text_content, f"[HIGHLIGHTED:{highlight_color}]{text_content}[LINK:{link_target}]")
-        else:
-            odf_context.text = f"{current_text}[HIGHLIGHTED:{highlight_color}]{text_content}[LINK:{link_target}]"
+        odf_context.text = f"{current_text}[HIGHLIGHTED:{highlight_color}][LINK:{link_target}]"
 
 
 def update_odf_contexts_after_copy(
     similarity_groups: List[SimpleNamespace], 
-    file_mapping: Dict[str, str]
+    file_mapping: Dict[str, str],
+    loaded_documents: Dict[str, Document]
 ) -> None:
     """
     Update ODF context references after files have been copied.
@@ -291,23 +235,19 @@ def update_odf_contexts_after_copy(
     
     Strategy: Use paragraph content and position within the document to match 
     original paragraphs to their copied counterparts.
-    """
-    print("Updating ODF context references after file copy...")
     
-    # Create a mapping from copied files to their documents and paragraphs
-    copied_docs = {}
+    Args:
+        similarity_groups: List of similarity groups from analyzer
+        file_mapping: Map from original file paths to copied file paths
+        loaded_documents: Already-loaded document instances to ensure we modify the right objects
+    """
+    # Create a mapping from copied files to their paragraphs using the already-loaded documents
     copied_paragraphs = {}
     
     for original_file, copied_file in file_mapping.items():
-        if copied_file.lower().endswith(('.odt', '.ods', '.odp')):
-            try:
-                doc = Document(copied_file)
-                copied_docs[copied_file] = doc
-                copied_paragraphs[copied_file] = doc.body.get_paragraphs()
-            except Exception as e:
-                print(f"Warning: Could not open {copied_file} as ODF document: {e}")
-                # Skip files that aren't valid ODF documents
-                continue
+        if copied_file.lower().endswith(('.odt', '.ods', '.odp')) and copied_file in loaded_documents:
+            doc = loaded_documents[copied_file]
+            copied_paragraphs[copied_file] = doc.body.get_paragraphs()
     
     # For each file, build a mapping from paragraph content to list of paragraph objects
     # in the order they appear in the document
@@ -363,9 +303,6 @@ def update_odf_contexts_after_copy(
                 if content in content_to_paras and occurrence_num < len(content_to_paras[content]):
                     # Assign the nth occurrence of this content to the nth paragraph with this content
                     chunk.odf_context = content_to_paras[content][occurrence_num]
-                    print(f"Updated ODF context for occurrence {occurrence_num + 1} of '{content[:30]}...'")
-                else:
-                    print(f"Warning: Could not find copied paragraph for occurrence {occurrence_num + 1} of '{content[:30]}...'")
 
 
 def copy_and_patch_files(
@@ -383,25 +320,21 @@ def copy_and_patch_files(
         output_dir: Output directory path
         highlight_color: 6-digit hex color for highlighting
     """
-    print(f"DEBUG: copy_and_patch_files called with {len(similarity_groups)} groups, {len(file_paths)} files")
-    
     # Step 1: Copy files and replicate directory structure
     file_mapping = replicate_directory_structure(file_paths, output_dir)
-    print(f"DEBUG: File mapping: {file_mapping}")
     
-    # Step 2: Update ODF context references to point to copied files
-    update_odf_contexts_after_copy(similarity_groups, file_mapping)
-    
-    # Step 3: Open all ODF documents once and keep them loaded
+    # Step 2: Open all ODF documents once and keep them loaded
     loaded_documents = {}
     for original_file, copied_file in file_mapping.items():
         if copied_file.lower().endswith(('.odt', '.ods', '.odp')):
             try:
                 doc = Document(copied_file)
                 loaded_documents[copied_file] = doc
-                print(f"DEBUG: Loaded document {copied_file}")
             except Exception as e:
-                print(f"DEBUG ERROR: Could not load {copied_file}: {e}")
+                print(f"Warning: Could not load {copied_file}: {e}")
+    
+    # Step 3: Update ODF context references to point to copied files
+    update_odf_contexts_after_copy(similarity_groups, file_mapping, loaded_documents)
     
     # Step 4: Process similarity groups with loaded documents
     anchor_counter = 0
@@ -410,22 +343,13 @@ def copy_and_patch_files(
         anchor_counter += 1
         anchor_id = f"simtext_anchor_{anchor_counter}"
         
-        print(f"DEBUG: Processing group {group_idx + 1}/{len(similarity_groups)}, anchor_id={anchor_id}")
-        print(f"DEBUG: Group original content: '{group.original.content}'")
-        print(f"DEBUG: Group original occurrences: {group.original.occurrences}")
-        print(f"DEBUG: Group has {len(group.similar_chunks)} similar chunks")
-        
         # Find the canonical (first) occurrence
         canonical_location = group.original.locations[0]
         canonical_file = canonical_location.file
         canonical_new_file = file_mapping.get(canonical_file)
         canonical_chunk = getattr(canonical_location, 'chunk', None)
         
-        print(f"DEBUG: Canonical file: {canonical_file} -> {canonical_new_file}")
-        print(f"DEBUG: Canonical chunk exists: {canonical_chunk is not None}")
-        
         if not canonical_new_file or canonical_new_file not in loaded_documents:
-            print(f"DEBUG: Skipping group - no loaded document for {canonical_new_file}")
             continue
             
         # Get the loaded document
@@ -436,27 +360,19 @@ def copy_and_patch_files(
             if (canonical_chunk and 
                 hasattr(canonical_chunk, 'odf_context') and 
                 canonical_chunk.odf_context is not None):
-                print(f"DEBUG: Adding anchor directly to ODF context (no searching required)")
                 
                 # Create highlight style in document if it doesn't exist
                 try:
                     style_name = create_highlight_style(doc, highlight_color)
-                    print(f"DEBUG: Created highlight style: {style_name}")
-                except Exception as style_error:
-                    print(f"DEBUG: Could not create style: {style_error}")
+                except Exception:
                     pass
                 
                 # Add anchor directly to the stored ODF context
                 add_anchor_to_text(anchor_id, group.original.content, canonical_chunk.odf_context)
-                print(f"DEBUG: Added anchor {anchor_id} to canonical location")
                 
             else:
-                print(f"DEBUG ERROR: No ODF context available for canonical location - skipping anchor")
                 continue
-        except Exception as e:
-            print(f"DEBUG ERROR: Could not add anchor: {e}")
-            import traceback
-            traceback.print_exc()
+        except Exception:
             continue
         
         # Process all similar chunks with the same loaded document
@@ -465,14 +381,10 @@ def copy_and_patch_files(
         # Add other occurrences of the original text (excluding the first one)
         if group.original.occurrences > 1:
             all_similar_locations.extend(group.original.locations[1:])
-            print(f"DEBUG: Added {len(group.original.locations[1:])} additional original occurrences")
         
         # Add similar (but not identical) chunks
         for similar_chunk in group.similar_chunks:
             all_similar_locations.extend(similar_chunk.locations)
-            print(f"DEBUG: Added {len(similar_chunk.locations)} similar chunk locations")
-        
-        print(f"DEBUG: Total similar locations to process: {len(all_similar_locations)}")
         
         # Highlight and link all similar locations
         for loc_idx, location in enumerate(all_similar_locations):
@@ -480,11 +392,7 @@ def copy_and_patch_files(
             similar_new_file = file_mapping.get(similar_file)
             similar_chunk = getattr(location, 'chunk', None)
             
-            print(f"DEBUG: Processing similar location {loc_idx + 1}/{len(all_similar_locations)}")
-            print(f"DEBUG: Similar file: {similar_file} -> {similar_new_file}")
-            
             if not similar_new_file or similar_new_file not in loaded_documents:
-                print(f"DEBUG: Skipping location - no loaded document for {similar_new_file}")
                 continue
             
             # Get the loaded document for this file
@@ -498,14 +406,12 @@ def copy_and_patch_files(
                 for similar_chunk_group in group.similar_chunks:
                     if location in similar_chunk_group.locations:
                         content_to_highlight = similar_chunk_group.content
-                        print(f"DEBUG: Using similar chunk content: '{content_to_highlight}'")
                         break
                 
                 # Check if we have direct ODF context
                 if (similar_chunk and 
                     hasattr(similar_chunk, 'odf_context') and 
                     similar_chunk.odf_context is not None):
-                    print(f"DEBUG: Using direct ODF context for highlighting")
                     
                     # Directly use the stored ODF context with the loaded document
                     highlight_and_link_text(
@@ -518,50 +424,17 @@ def copy_and_patch_files(
                         similar_doc,  # Use the loaded document
                         is_original=False  # This is a copy/similar text
                     )
-                    print(f"DEBUG: Added highlight to similar location {loc_idx + 1}")
                 else:
-                    print(f"DEBUG ERROR: No ODF context available for similar location - skipping highlight")
                     continue
                     
-            except Exception as e:
-                print(f"DEBUG ERROR: Could not highlight text: {e}")
-                import traceback
-                traceback.print_exc()
+            except Exception:
                 continue
     
     # Step 5: Save all loaded documents once at the end
-    print(f"DEBUG: Saving all loaded documents...")
     for file_path, doc in loaded_documents.items():
         try:
-            # Debug: Check bookmarks before saving
-            pre_save_bookmarks = doc.body.get_bookmarks()
-            pre_save_bookmark_starts = doc.body.get_bookmark_starts()
-            print(f"DEBUG: Before save {file_path} - bookmarks: {len(pre_save_bookmarks)}, bookmark_starts: {len(pre_save_bookmark_starts)}")
-            
-            # Debug: Check paragraphs
-            paragraphs = doc.body.get_paragraphs()
-            print(f"DEBUG: Document has {len(paragraphs)} paragraphs before save:")
-            for i, para in enumerate(paragraphs):
-                print(f"DEBUG:   Para {i}: '{para.text}'")
-            
-            # Debug: Check raw XML content with XPath
-            xpath_starts = doc.body.get_elements('//text:bookmark-start')
-            xpath_ends = doc.body.get_elements('//text:bookmark-end')
-            print(f"DEBUG: XPath found {len(xpath_starts)} bookmark starts, {len(xpath_ends)} ends before save")
-            
             doc.save(file_path)
-            print(f"DEBUG: Saved {file_path}")
-            
-            # Immediate verification
-            verify_doc = Document(file_path)
-            verify_bookmarks = verify_doc.body.get_bookmarks()
-            verify_bookmark_starts = verify_doc.body.get_bookmark_starts()
-            verify_xpath_starts = verify_doc.body.get_elements('//text:bookmark-start')
-            print(f"DEBUG: Verification for {file_path} - bookmarks: {len(verify_bookmarks)}, bookmark_starts: {len(verify_bookmark_starts)}, xpath_starts: {len(verify_xpath_starts)}")
-            
         except Exception as e:
-            print(f"DEBUG ERROR: Could not save {file_path}: {e}")
+            print(f"Error: Could not save {file_path}: {e}")
             import traceback
             traceback.print_exc()
-    
-    print(f"DEBUG: Copy and patch completed. Files saved to: {output_dir}")

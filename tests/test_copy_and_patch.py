@@ -245,10 +245,9 @@ class TestIntegrationODFProcessing:
         # Verify the document structure and that modifications were applied
         paragraph_texts = [p.text for p in paragraphs]
         
-        # Check that anchors were added by looking for bookmark elements
-        bookmarks = modified_doc.body.get_bookmarks()
-        bookmark_starts = modified_doc.body.get_bookmark_starts()
-        assert len(bookmarks) >= 1 or len(bookmark_starts) >= 1, f"Expected at least 1 bookmark anchor, found bookmarks: {len(bookmarks)}, bookmark_starts: {len(bookmark_starts)}"
+        # Check that anchors were added by looking for text markers
+        anchor_found = any("[ANCHOR:" in text for text in paragraph_texts)
+        assert anchor_found, f"Expected at least 1 text anchor marker, found paragraph texts: {paragraph_texts}"
         
         # Check that highlighting was applied by checking for links
         links = modified_doc.body.get_links()
