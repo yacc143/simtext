@@ -232,7 +232,7 @@ def analyze_similarity(file_paths: List[str], chunk_level: str = 'paragraph', th
     sh = semhash.SemHash.from_records(records=chunk_texts)
     result = sh.self_deduplicate(threshold=threshold)
     
-    if not result or not result.duplicates:
+    if not result or not result.filtered:
         return []
     
     # Create a mapping from content to list of chunks for quick lookup
@@ -245,7 +245,7 @@ def analyze_similarity(file_paths: List[str], chunk_level: str = 'paragraph', th
     # Convert results to namespace objects
     similarity_groups = []
     
-    for duplicate_record in result.duplicates:
+    for duplicate_record in result.filtered:
         original_content = duplicate_record.record
         original_chunks = content_to_chunks.get(original_content, [])
         
@@ -260,7 +260,11 @@ def analyze_similarity(file_paths: List[str], chunk_level: str = 'paragraph', th
         for content, score in filtered_duplicates:
             chunks = content_to_chunks.get(content, [])
             locations = [
-                SimpleNamespace(file=chunk.source_file, line=chunk.line_number)
+                SimpleNamespace(
+                    file=chunk.source_file, 
+                    line=chunk.line_number,
+                    chunk=chunk  # Store the full chunk object
+                )
                 for chunk in chunks
             ]
             similar_chunks.append(SimpleNamespace(
@@ -272,7 +276,11 @@ def analyze_similarity(file_paths: List[str], chunk_level: str = 'paragraph', th
         
         # Create original chunk info
         original_locations = [
-            SimpleNamespace(file=chunk.source_file, line=chunk.line_number)
+            SimpleNamespace(
+                file=chunk.source_file, 
+                line=chunk.line_number,
+                chunk=chunk  # Store the full chunk object
+            )
             for chunk in original_chunks
         ]
         
