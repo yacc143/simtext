@@ -262,6 +262,9 @@ def update_odf_contexts_after_copy(
     Update ODF context references after files have been copied.
     The original ODF contexts point to the source files, but we need them to point 
     to the copied files.
+    
+    Strategy: Use paragraph content and position within the document to match 
+    original paragraphs to their copied counterparts.
     """
     print("Updating ODF context references after file copy...")
     
@@ -280,46 +283,63 @@ def update_odf_contexts_after_copy(
                 # Skip files that aren't valid ODF documents
                 continue
     
-    # Update all ODF contexts in similarity groups
-    for group in similarity_groups:
-        # Update original locations
-        for location in group.original.locations:
-            # Skip if this location doesn't have a chunk (test data might not have it)
-            if not hasattr(location, 'chunk'):
-                continue
+    # For each file, build a mapping from paragraph content to list of paragraph objects
+    # in the order they appear in the document
+    for original_file, copied_file in file_mapping.items():
+        if copied_file.lower().endswith(('.odt', '.ods', '.odp')):
+            copied_paras = copied_paragraphs.get(copied_file, [])
+            
+            # Build content-to-paragraphs mapping for the copied file
+            content_to_paras = {}
+            for para in copied_paras:
+                content = para.text.strip()
+                if content not in content_to_paras:
+                    content_to_paras[content] = []
+                content_to_paras[content].append(para)
+            
+            # Track which occurrence we're processing for each content
+            content_usage_count = {}
+            
+            # Update all chunks that reference this file
+            all_chunks = []
+            
+            # Collect all chunks from similarity groups for this file
+            for group in similarity_groups:
+                # Original locations
+                for location in group.original.locations:
+                    if (hasattr(location, 'chunk') and 
+                        hasattr(location.chunk, 'source_file') and 
+                        location.chunk.source_file == original_file):
+                        all_chunks.append(location.chunk)
                 
-            chunk = location.chunk
-            if hasattr(chunk, 'odf_context') and chunk.odf_context is not None:
-                copied_file = file_mapping.get(chunk.source_file)
-                if copied_file and copied_file in copied_paragraphs:
-                    # Find the matching paragraph in the copied document
-                    original_text = chunk.content.strip()
-                    for para in copied_paragraphs[copied_file]:
-                        if para.text.strip() == original_text:
-                            # Update the chunk's ODF context to point to the copied document
-                            chunk.odf_context = para
-                            print(f"Updated ODF context for: '{original_text[:30]}...'")
-                            break
-        
-        # Update similar chunk locations
-        for similar_chunk_group in group.similar_chunks:
-            for location in similar_chunk_group.locations:
-                # Skip if this location doesn't have a chunk (test data might not have it)
-                if not hasattr(location, 'chunk'):
-                    continue
-                    
-                chunk = location.chunk
+                # Similar chunk locations  
+                for similar_chunk_group in group.similar_chunks:
+                    for location in similar_chunk_group.locations:
+                        if (hasattr(location, 'chunk') and 
+                            hasattr(location.chunk, 'source_file') and 
+                            location.chunk.source_file == original_file):
+                            all_chunks.append(location.chunk)
+            
+            # Sort chunks by their original position in the document
+            # We'll use the line number if available, or the order they appear in the groups
+            chunks_with_position = []
+            for i, chunk in enumerate(all_chunks):
                 if hasattr(chunk, 'odf_context') and chunk.odf_context is not None:
-                    copied_file = file_mapping.get(chunk.source_file)
-                    if copied_file and copied_file in copied_paragraphs:
-                        # Find the matching paragraph in the copied document
-                        original_text = chunk.content.strip()
-                        for para in copied_paragraphs[copied_file]:
-                            if para.text.strip() == original_text:
-                                # Update the chunk's ODF context to point to the copied document
-                                chunk.odf_context = para
-                                print(f"Updated ODF context for: '{original_text[:30]}...'")
-                                break
+                    # Try to find the position of this chunk's content in the original document
+                    content = chunk.content.strip()
+                    # Use the occurrence number within this content type
+                    occurrence_num = content_usage_count.get(content, 0)
+                    chunks_with_position.append((i, chunk, content, occurrence_num))
+                    content_usage_count[content] = occurrence_num + 1
+            
+            # Now update each chunk to point to the correct copied paragraph
+            for pos, chunk, content, occurrence_num in chunks_with_position:
+                if content in content_to_paras and occurrence_num < len(content_to_paras[content]):
+                    # Assign the nth occurrence of this content to the nth paragraph with this content
+                    chunk.odf_context = content_to_paras[content][occurrence_num]
+                    print(f"Updated ODF context for occurrence {occurrence_num + 1} of '{content[:30]}...'")
+                else:
+                    print(f"Warning: Could not find copied paragraph for occurrence {occurrence_num + 1} of '{content[:30]}...'")
 
 
 def copy_and_patch_files(
