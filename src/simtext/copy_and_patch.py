@@ -9,39 +9,10 @@ from types import SimpleNamespace
 from odfdo import Document, Paragraph, Span, Style, BookmarkStart, BookmarkEnd, Link
 
 
-def find_common_prefix(file_paths: List[str]) -> str:
-    """Find the common directory prefix of all file paths."""
-    if not file_paths:
-        return ""
-    
-    # Convert to Path objects
-    paths = [Path(p) for p in file_paths]
-    
-    # Find common parts
-    if len(paths) == 1:
-        return str(paths[0].parent)
-    
-    # Get all parent parts for each path
-    all_parts = [p.parts for p in paths]
-    
-    # Find common prefix
-    common_parts = []
-    if all_parts:
-        min_length = min(len(parts) for parts in all_parts)
-        for i in range(min_length):
-            if all(parts[i] == all_parts[0][i] for parts in all_parts):
-                common_parts.append(all_parts[0][i])
-            else:
-                break
-    
-    if common_parts:
-        return str(Path(*common_parts))
-    return ""
-
-
 def replicate_directory_structure(file_paths: List[str], output_dir: str) -> Dict[str, str]:
     """
-    Replicate directory structure in output directory.
+    Create mapping from original file paths to flattened output paths.
+    Files are not copied here - they're loaded and saved via odfdo later.
     
     Returns:
         Dict mapping original file paths to new file paths
@@ -49,50 +20,29 @@ def replicate_directory_structure(file_paths: List[str], output_dir: str) -> Dic
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     
-    common_prefix = find_common_prefix(file_paths)
     file_mapping = {}
+    used_names = set()
     
     for file_path in file_paths:
         source = Path(file_path)
         
-        # Calculate relative path from common prefix
-        if common_prefix and source.is_relative_to(common_prefix):
-            relative_path = source.relative_to(common_prefix)
-        else:
-            # If no common prefix, use the full path structure
-            relative_path = source.relative_to(source.anchor) if source.is_absolute() else source
+        # Use just the basename (filename) for the output
+        target_name = source.name
         
-        target = output_path / relative_path
+        # Handle name conflicts by adding a counter
+        counter = 1
+        original_name = target_name
+        while target_name in used_names:
+            stem = Path(original_name).stem
+            suffix = Path(original_name).suffix
+            target_name = f"{stem}_{counter}{suffix}"
+            counter += 1
         
-        # Create target directory if it doesn't exist
-        target.parent.mkdir(parents=True, exist_ok=True)
-        
-        # Copy the file
-        shutil.copy2(file_path, target)
-        file_mapping[file_path] = str(target)
+        used_names.add(target_name)
+        target = output_path / target_name
+        file_mapping[str(source)] = str(target)
     
     return file_mapping
-
-
-def calculate_relative_path(from_file: str, to_file: str) -> str:
-    """Calculate relative path from one file to another."""
-    from_path = Path(from_file)
-    to_path = Path(to_file)
-    
-    try:
-        # Get relative path from the directory containing from_file to to_file
-        relative = to_path.relative_to(from_path.parent)
-        return str(relative)
-    except ValueError:
-        # Files are not in a relative relationship, use relative_to from common ancestor
-        try:
-            # Find common ancestor and calculate relative path
-            from_parent = from_path.parent
-            relative_str = os.path.relpath(str(to_path), str(from_parent))
-            return relative_str
-        except ValueError:
-            # Fallback to absolute path
-            return str(to_path)
 
 
 def create_highlight_style(document: Document, color: str, is_original: bool = False) -> str:
@@ -153,9 +103,27 @@ def add_anchor_to_text(anchor_id: str, text_content: str, odf_context) -> str:
     if odf_context is None:
         return anchor_id
         
-    # Use text marker approach for reliable anchor insertion
+    # Insert proper ODF bookmark elements for links to work
     current_text = odf_context.text or ""
-    odf_context.text = f"[ANCHOR:{anchor_id}]{current_text}"
+    
+    from odfdo import BookmarkStart, BookmarkEnd
+    
+    # Create bookmark start and end elements
+    bookmark_start = BookmarkStart(name=anchor_id)
+    bookmark_end = BookmarkEnd(name=anchor_id)
+    
+    # Clear the paragraph and rebuild with bookmarks
+    odf_context.clear()
+    
+    # Add bookmark start first
+    odf_context.append(bookmark_start)
+    
+    # Add the text content
+    if current_text:
+        odf_context.append_plain_text(current_text)
+    
+    # Add bookmark end last
+    odf_context.append(bookmark_end)
     
     return anchor_id
 
@@ -185,9 +153,10 @@ def highlight_and_link_text(
     if odf_context is None:
         return
         
-    # Calculate relative path if linking to different file
+    # Calculate link target using basenames since all files are flattened
     if target_file_path != current_file_path:
-        link_target = f"{calculate_relative_path(current_file_path, target_file_path)}#{target_anchor_id}"
+        target_basename = Path(target_file_path).name
+        link_target = f"../{target_basename}#{target_anchor_id}"
     else:
         link_target = f"#{target_anchor_id}"
     
@@ -323,15 +292,23 @@ def copy_and_patch_files(
     # Step 1: Copy files and replicate directory structure
     file_mapping = replicate_directory_structure(file_paths, output_dir)
     
-    # Step 2: Open all ODF documents once and keep them loaded
+    # Step 2: Copy non-ODF files and open ODF documents
     loaded_documents = {}
     for original_file, copied_file in file_mapping.items():
         if copied_file.lower().endswith(('.odt', '.ods', '.odp')):
+            # Load ODF documents to modify them
             try:
-                doc = Document(copied_file)
+                doc = Document(original_file)
                 loaded_documents[copied_file] = doc
             except Exception as e:
-                print(f"Warning: Could not load {copied_file}: {e}")
+                print(f"Warning: Could not load {original_file}: {e}")
+        else:
+            # Copy non-ODF files directly
+            try:
+                import shutil
+                shutil.copy2(original_file, copied_file)
+            except Exception as e:
+                print(f"Warning: Could not copy {original_file}: {e}")
     
     # Step 3: Update ODF context references to point to copied files
     update_odf_contexts_after_copy(similarity_groups, file_mapping, loaded_documents)
