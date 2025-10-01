@@ -292,23 +292,19 @@ def copy_and_patch_files(
     # Step 1: Copy files and replicate directory structure
     file_mapping = replicate_directory_structure(file_paths, output_dir)
     
-    # Step 2: Copy non-ODF files and open ODF documents
+    # Step 2: Copy files first to preserve full document structure (headers, footers, master pages)
     loaded_documents = {}
     for original_file, copied_file in file_mapping.items():
-        if copied_file.lower().endswith(('.odt', '.ods', '.odp')):
-            # Load ODF documents to modify them
-            try:
-                doc = Document(original_file)
+        try:
+            # Copy file first to preserve complete document structure
+            shutil.copy2(original_file, copied_file)
+            
+            if copied_file.lower().endswith(('.odt', '.ods', '.odp')):
+                # Load the copied ODF document to modify it
+                doc = Document(copied_file)
                 loaded_documents[copied_file] = doc
-            except Exception as e:
-                print(f"Warning: Could not load {original_file}: {e}")
-        else:
-            # Copy non-ODF files directly
-            try:
-                import shutil
-                shutil.copy2(original_file, copied_file)
-            except Exception as e:
-                print(f"Warning: Could not copy {original_file}: {e}")
+        except Exception as e:
+            print(f"Warning: Could not copy/load {original_file}: {e}")
     
     # Step 3: Update ODF context references to point to copied files
     update_odf_contexts_after_copy(similarity_groups, file_mapping, loaded_documents)
